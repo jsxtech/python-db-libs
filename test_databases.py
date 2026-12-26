@@ -1,3 +1,4 @@
+from importlib.util import find_spec
 import unittest
 from unittest.mock import patch, MagicMock
 import runpy
@@ -22,10 +23,18 @@ class TestSQLite(unittest.TestCase):
 
 
 @unittest.skipUnless(
-    __import__('importlib').util.find_spec('psycopg2') is not None,
+    find_spec('psycopg2') is not None,
     'psycopg2 not installed'
 )
 class TestPostgreSQL(unittest.TestCase):
+    @patch('psycopg2.connect')
+    def test_cursor_close_failure_still_closes_connection(self, connect):
+        conn = connect.return_value
+        conn.cursor.return_value.close.side_effect = RuntimeError('cursor close')
+        with self.assertRaisesRegex(RuntimeError, 'cursor close'):
+            runpy.run_module('postgresql_example', run_name='__main__')
+        conn.close.assert_called_once()
+
     @patch('psycopg2.connect')
     def test_postgresql_connection(self, mock_connect):
         mock_conn = MagicMock()
@@ -43,7 +52,7 @@ class TestPostgreSQL(unittest.TestCase):
 
 
 @unittest.skipUnless(
-    __import__('importlib').util.find_spec('pymysql') is not None,
+    find_spec('pymysql') is not None,
     'pymysql not installed'
 )
 class TestMySQL(unittest.TestCase):
@@ -64,7 +73,7 @@ class TestMySQL(unittest.TestCase):
 
 
 @unittest.skipUnless(
-    __import__('importlib').util.find_spec('redis') is not None,
+    find_spec('redis') is not None,
     'redis not installed'
 )
 class TestRedis(unittest.TestCase):
@@ -77,14 +86,21 @@ class TestRedis(unittest.TestCase):
         runpy.run_module('redis_example', run_name='__main__')
 
         mock_redis_cls.assert_called_once()
+        keys = {call.args[0] for call in mock_client.method_calls
+                if call[0] in ('set', 'sadd', 'lpush', 'hset')}
+        self.assertEqual(len(keys), 5)
+        self.assertTrue(all(key.startswith('python-db-libs:') for key in keys))
+        mock_client.delete.assert_called_once()
+        self.assertEqual(set(mock_client.delete.call_args.args), keys)
         mock_client.close.assert_called_once()
 
 
 @unittest.skipUnless(
-    __import__('importlib').util.find_spec('pymongo') is not None,
+    find_spec('pymongo') is not None,
     'pymongo not installed'
 )
 class TestMongo(unittest.TestCase):
+    @patch.dict('os.environ', MONGO_HOST='db.test', MONGO_PORT='27018')
     @patch('pymongo.MongoClient')
     def test_mongo_connection(self, mock_client):
         mock_instance = MagicMock()
@@ -93,12 +109,21 @@ class TestMongo(unittest.TestCase):
         sys.modules.pop('mongo_example', None)
         runpy.run_module('mongo_example', run_name='__main__')
 
-        mock_client.assert_called_once_with('localhost', 27017, serverSelectionTimeoutMS=2000)
+        mock_client.assert_called_once_with('db.test', 27018, serverSelectionTimeoutMS=2000)
+        collection = mock_instance['my_database']['my_collection']
+        collection.insert_one.assert_called_once()
+        query = {'_id': collection.insert_one.return_value.inserted_id}
+        collection.find.assert_called_once_with(query)
+        collection.find_one.assert_called_once_with(query)
+        collection.update_one.assert_called_once_with(
+            query, {'$set': {'email': 'jaspal_new@mail.com'}}
+        )
+        collection.delete_one.assert_called_once_with(query)
         mock_instance.close.assert_called_once()
 
 
 @unittest.skipUnless(
-    __import__('importlib').util.find_spec('oracledb') is not None,
+    find_spec('oracledb') is not None,
     'oracledb not installed'
 )
 class TestOracle(unittest.TestCase):
@@ -167,7 +192,7 @@ class TestOracle(unittest.TestCase):
 
 
 @unittest.skipUnless(
-    __import__('importlib').util.find_spec('cassandra') is not None,
+    find_spec('cassandra') is not None,
     'cassandra-driver not installed'
 )
 class TestCassandra(unittest.TestCase):
@@ -189,7 +214,7 @@ class TestCassandra(unittest.TestCase):
 
 
 @unittest.skipUnless(
-    __import__('importlib').util.find_spec('sqlalchemy') is not None,
+    find_spec('sqlalchemy') is not None,
     'sqlalchemy not installed'
 )
 class TestSQLAlchemy(unittest.TestCase):
@@ -204,6 +229,24 @@ class TestSQLAlchemy(unittest.TestCase):
         sys.modules.pop('sqlalchemy_orm', None)
         # Should execute end-to-end without raising.
         runpy.run_module('sqlalchemy_orm', run_name='__main__')
+
+
+
+def test_imports_do_not_connect():
+    drivers = {
+        'mysql': 'pymysql.connect',
+        'postgresql': 'psycopg2.connect',
+        'oracle': 'oracledb.connect',
+        'mongo': 'pymongo.MongoClient',
+        'redis': 'redis.Redis',
+        'cassandra': 'cassandra.cluster.Cluster',
+    }
+    for example, target in drivers.items():
+        if find_spec(target.split('.')[0]) is None:
+            continue
+        with patch(target) as connect:
+            runpy.run_module(example + '_example')
+            connect.assert_not_called()
 
 
 if __name__ == '__main__':
