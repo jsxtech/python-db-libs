@@ -20,6 +20,8 @@ pip install -r requirements.txt
 ```
 
 ## Usage
+Use a disposable database. PostgreSQL, MySQL, Oracle and Cassandra write to `demo_users` and leave sample rows in place. MongoDB targets the document it inserts. Redis uses unique keys and deletes them on exit. Importing the server examples does not connect.
+
 Each file is a standalone example. Set credentials via environment variables:
 ```bash
 # PostgreSQL
